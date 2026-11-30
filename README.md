@@ -31,7 +31,7 @@ resources/<name>/
 | | |
 |---|---|
 | `Events.on("playerConnect", player => …)` | a player's avatar was created |
-| `Events.on("playerReady", player => …)` | the player is in the world: scripts can talk to them |
+| `Events.on("playerReady", player => …)` | the player is in the world (the roleplay example asks from its client instead: `rp:hello`, which also covers a reload) |
 | `Events.on("playerDisconnect", player => …)` | |
 | `Events.onClient(name, (player, data) => …)` | an event a client sent with `Events.emitServer(name, data)`; `data` is untrusted |
 | `player.emit(name, jsonText)` | an event to that player's client (`Events.on(name, data)` there) |
