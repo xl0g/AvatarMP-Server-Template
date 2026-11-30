@@ -48,7 +48,7 @@ resources/<name>/
 | `Character.getLook()` / `Character.setLook(look, share = true)` | `{male, face[18], chosen: {slot: item id}}`; `share = false` previews it on this client only |
 | `Human.getParts()` | the human body and clothing parts: `{skin, top, bottom, mask, hair}` |
 | `Human.play(parts)` / `Human.stop()` / `Human.isPlaying()` | play as a human wearing these parts, or back to the Na'vi |
-| `Camera.portrait(on, {distance, height, side})` | a fixed camera facing the player, for creators and menus |
+| `Camera.portrait(on, {distance, height, side, look, orbit})` | a camera facing the player, for creators and menus: `look` the height it aims at, `orbit` radians around them; call again to move it |
 | `Hud.setVisible(on)` / `Hud.setPiece(name, enabled)` | the game's own HUD, whole or one piece (`"Tutorials"`, `"NearbyDiscoveries"`, `"Compass"`, `"QuestTracker"`…) |
 | `Web.createView(url, opts)` / `Web.destroyView(id)` / `Web.focusView(id)` | HTML pages over the game |
 | `Web.on(id, event, handler)` / `Web.emit(id, event, data)` | page → script: `callEvent(event, json)` in the page; script → page: a `CustomEvent` with `detail = data` |
