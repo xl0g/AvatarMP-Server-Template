@@ -7,8 +7,9 @@ const CREATOR_URL = "fw://resources/roleplay/client/creator.html";
 
 let view = -1;
 let opening = null;    // what the server sent with rp:openCreator
-let wornBefore = null; // the look to go back to when the creator closes unsaved
-let wasHuman = false;
+let wornBefore = null;   // the Na'vi look to go back to when the creator closes unsaved
+let humanBefore = "";    // the human's parts worn when it opened ("" for the Na'vi)
+let naviPreviewed = false; // a Na'vi preview changed the look since
 
 function whenReady(fn) {
     if (Character.isReady()) {
@@ -23,48 +24,64 @@ function whenReady(fn) {
     }, 500);
 }
 
+// A top fits the skin layer of its own build only ("g_rst_upperbody_02a" on build 02): another build's
+// top left the human without hands or torso. A saved look from before that rule gets a top that fits.
+const topBuild = (name) => (/^g_rst_upperbody_(\d+)[a-z]/.exec(name || "") || [])[1] || "";
 function humanParts(h) {
+    const torso = h.torso || "01";
+    let top = h.top || "";
+    if (top && topBuild(top) !== torso) {
+        top = (Human.getParts().top || []).find((t) => topBuild(t) === torso) || "";
+    }
     const parts = [];
     if (h.mask) parts.push(h.mask);
     parts.push(h.bottom);
-    parts.push(`g_rst_upperbody_${h.torso || "01"}_${h.tone || "cau"}_m`);
-    if (h.top) parts.push(h.top);
+    parts.push(`g_rst_upperbody_${torso}_${h.tone || "cau"}_m`);
+    if (top) parts.push(top);
     if (h.hair) parts.push(h.hair);
     return parts;
 }
 
-// Human.play takes the human down and spawns it again (about 3 s): one at a time, and only the
-// latest choice. Several at once piled up in the game and froze it. Which body we show is kept
-// here: the human's parts, or "" for the Na'vi.
-const HUMAN_BUSY_MS = 4000;
-let humanWorn = "";
+// Human.play with new clothes makes a new human (about 2.5 s before it shows); with the clothes it
+// already has, or Human.stop, it is instant (the human is kept hidden while we are the Na'vi). New
+// clothes one at a time, and only the latest choice: several at once piled up in the game.
+const HUMAN_NEW_MS = 2600;
+let humanWorn = "";   // what is shown: the human's parts, or "" for the Na'vi
+let humanBuilt = "";  // the parts of the human kept for us
 let humanWanted = null; // the parts to show next, null when nothing waits
 let humanBusyUntil = 0;
 let humanTimer = 0;
 function pumpHuman() {
     humanTimer = 0;
     if (humanWanted === null) return;
+    const parts = humanWanted;
+    const key = parts.join(",");
+    const isNew = parts.length > 0 && key !== humanBuilt;
     const wait = humanBusyUntil - Date.now();
-    if (wait > 0) {
+    if (isNew && wait > 0) {
         humanTimer = setTimeout(pumpHuman, wait);
         return;
     }
-    const parts = humanWanted;
     humanWanted = null;
-    const key = parts.join(",");
     if (key === humanWorn) return;
     humanWorn = key;
-    humanBusyUntil = Date.now() + (parts.length ? HUMAN_BUSY_MS : 1000);
-    if (parts.length) Human.play(parts);
-    else Human.stop();
+    if (!parts.length) {
+        Human.stop();
+        return;
+    }
+    if (isNew) {
+        humanBuilt = key;
+        humanBusyUntil = Date.now() + HUMAN_NEW_MS;
+    }
+    Human.play(parts);
 }
 function playHuman(parts) {
     humanWanted = parts;
-    if (!humanTimer) pumpHuman();
+    clearTimeout(humanTimer);
+    pumpHuman();
 }
 function stopHuman() {
-    humanWanted = [];
-    if (!humanTimer) pumpHuman();
+    playHuman([]);
 }
 
 // Wears a saved character: {species, navi: {male, face, chosen}, human: {tone, torso, top, bottom, mask, hair}}.
@@ -108,7 +125,8 @@ function openCreator(data) {
         return;
     }
     wornBefore = Character.getLook();
-    wasHuman = humanWorn !== "";
+    humanBefore = humanWorn;
+    naviPreviewed = false;
     view = Web.createView(CREATOR_URL, { focus: true, visible: true });
     console.log(`[ROLEPLAY] creator opened (view ${view})`);
 
@@ -127,6 +145,7 @@ function openCreator(data) {
         // Facing the character, who stands right of the panel: once the page is up.
         frame({ zoom: 0, orbit: 0, species: (opening.character && opening.character.species) || (humanWorn ? "human" : "navi") });
         const saved = opening.character || {};
+        const savedNavi = saved.navi && saved.navi.chosen && Object.keys(saved.navi.chosen).length ? saved.navi : null;
         const look = Character.getLook();
         const parts = Human.getParts();
         Web.emit(view, "rp:data", {
@@ -135,33 +154,35 @@ function openCreator(data) {
             species: saved.species || (Human.isPlaying() ? "human" : "navi"),
             identity: saved.identity || null,
             navi: {
-                male: saved.navi ? saved.navi.male : look.male,
-                face: saved.navi ? saved.navi.face : look.face,
-                chosen: saved.navi ? saved.navi.chosen : look.chosen,
+                // A saved human keeps an empty Na'vi part ({}): the look worn then, not an empty one.
+                male: savedNavi ? savedNavi.male : look.male,
+                face: savedNavi ? savedNavi.face : look.face,
+                chosen: savedNavi ? savedNavi.chosen : look.chosen,
                 groups: Character.getCatalog(),
             },
             human: Object.assign({}, parts, { chosen: saved.human || {} }),
         });
     });
 
-    // A preview: worn here only, not sent to anyone. The page sends one per change; the same look twice is skipped.
-    let lastPreview = "";
-    const previewOnce = (kind, payload, wearIt) => {
+    // Previews: worn here only, not sent to anyone. The page sends a Na'vi look only when it changed
+    // (wearing one again re-dresses the character, about a second); the species on its own.
+    const safely = (what, payload, fn) => {
         try {
-            const look = parsed(payload);
-            const key = kind + JSON.stringify(look);
-            if (key === lastPreview) return;
-            lastPreview = key;
-            wearIt(look);
+            fn(parsed(payload));
         } catch (e) {
-            console.log(`[ROLEPLAY] bad ${kind} preview: ${e}`);
+            console.log(`[ROLEPLAY] bad ${what}: ${e}`);
         }
     };
-    Web.on(view, "navi", (payload) => previewOnce("navi", payload, (look) => {
+    // (A plain string arrives decoded: "navi", not JSON text.)
+    Web.on(view, "species", (species) => {
+        if (species === "navi" || species === '"navi"') stopHuman();
+    });
+    Web.on(view, "navi", (payload) => safely("navi preview", payload, (look) => {
         stopHuman();
+        naviPreviewed = true;
         Character.setLook(look, false);
     }));
-    Web.on(view, "human", (payload) => previewOnce("human", payload, (look) => {
+    Web.on(view, "human", (payload) => safely("human preview", payload, (look) => {
         if (look.bottom) playHuman(humanParts(look));
     }));
 
@@ -174,8 +195,11 @@ function openCreator(data) {
     });
 
     Web.on(view, "close", () => {
-        if (!wasHuman) stopHuman();
-        if (wornBefore && wornBefore.known) Character.setLook(wornBefore, false);
+        // Back to what was worn: the same body; the Na'vi look only if a preview changed it (wearing a
+        // look again re-dresses the character, about a second).
+        if (humanBefore) playHuman(humanBefore.split(","));
+        else stopHuman();
+        if (naviPreviewed && wornBefore && wornBefore.known) Character.setLook(wornBefore, false);
         closeCreator();
     });
 
