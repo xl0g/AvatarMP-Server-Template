@@ -11,13 +11,20 @@ let wornBefore = null;   // the Na'vi look to go back to when the creator closes
 let humanBefore = "";    // the human's parts worn when it opened ("" for the Na'vi)
 let naviPreviewed = false; // a Na'vi preview changed the look since
 
+// Ready: in the world, and the game's item catalog read (the game reads it up to 2 s after we are in
+// the world; a look worn before it named no item and left the character bare).
+function catalogLoaded() {
+    const catalog = Character.getCatalog();
+    return !!catalog && (Array.isArray(catalog) ? catalog.length > 0 : Object.keys(catalog).length > 0);
+}
+const ready = () => Character.isReady() && catalogLoaded();
 function whenReady(fn) {
-    if (Character.isReady()) {
+    if (ready()) {
         fn();
         return;
     }
     const timer = setInterval(() => {
-        if (Character.isReady()) {
+        if (ready()) {
             clearInterval(timer);
             fn();
         }
@@ -94,6 +101,118 @@ function wear(character) {
     if (character.navi) Character.setLook(character.navi, true);
 }
 
+// --- Custom colours (server: rp:colors) ---
+// The table {item: four [r, g, b]} of everyone's carriers, written on this game; items dropped from it get
+// the game's colours back. The creator previews colours on our own picks (previewed), put back on close.
+let colorTable = {};     // as the server last sent it
+let appliedColors = {};  // item -> JSON of what we wrote
+const previewed = new Set();
+const previewTimers = {};
+const pendingColors = {};
+function flushColors(item) {
+    previewTimers[item] = 0;
+    if (!(item in pendingColors)) return;
+    const colors = pendingColors[item];
+    delete pendingColors[item];
+    Character.setItemColors(item, colors);
+    previewTimers[item] = setTimeout(() => flushColors(item), 50);
+}
+function applyColorTable() {
+    let missing = false;
+    for (const [item, colors] of Object.entries(colorTable)) {
+        const key = JSON.stringify(colors);
+        if (appliedColors[item] === key) continue;
+        if (Character.setItemColors(item, colors)) appliedColors[item] = key;
+        else missing = true; // the catalog not read yet
+    }
+    for (const item of Object.keys(appliedColors)) {
+        if (!(item in colorTable)) {
+            Character.setItemColors(item, null);
+            delete appliedColors[item];
+        }
+    }
+    if (missing) setTimeout(applyColorTable, 2000);
+}
+// The previews undone: each previewed item back to the table's colours or the game's.
+function endColorPreview() {
+    for (const item of previewed) {
+        clearTimeout(previewTimers[item]);
+        previewTimers[item] = 0;
+        delete pendingColors[item];
+        if (item in colorTable) {
+            Character.setItemColors(item, colorTable[item]);
+            appliedColors[item] = JSON.stringify(colorTable[item]);
+        } else {
+            Character.setItemColors(item, null);
+        }
+    }
+    previewed.clear();
+}
+Events.on("rp:colors", (payload) => {
+    try {
+        colorTable = (parsed(payload) || {}).items || {};
+    } catch (e) {
+        console.log(`[ROLEPLAY] bad colours: ${e}`);
+        return;
+    }
+    whenReady(applyColorTable);
+});
+
+// --- Warpaint (server: rp:paints) ---
+// The table {carrier item: {part, hash}}; each mask fetched once (rp:paintGet -> rp:paintData) and drawn on that
+// item here (Native.call "paint.set", game/script_calls.h). Items dropped from it get the game's mask back.
+let paintTable = {};
+const paintCache = {};   // hash -> PNG base64
+const appliedPaint = {}; // item -> hash written
+const askedPaint = new Set();
+const hasNative = () => typeof Native !== "undefined";
+function setPaint(item, part, png, live = false) {
+    const out = Native.call("paint.set", JSON.stringify({ item, part, png, live }));
+    if (out !== "ok") console.log(`[ROLEPLAY] paint ${item} ${part}: ${out}`);
+    return out === "ok";
+}
+function applyPaintTable() {
+    if (!hasNative()) return;
+    for (const [item, { part, hash }] of Object.entries(paintTable)) {
+        if (appliedPaint[item] === hash) continue;
+        if (!(hash in paintCache)) {
+            if (!askedPaint.has(hash)) {
+                askedPaint.add(hash);
+                Events.emitServer("rp:paintGet", { hash });
+            }
+            continue;
+        }
+        if (setPaint(item, part, paintCache[hash])) appliedPaint[item] = hash;
+    }
+    for (const item of Object.keys(appliedPaint)) {
+        if (!(item in paintTable)) {
+            setPaint(item, "head", null);
+            setPaint(item, "body", null);
+            delete appliedPaint[item];
+        }
+    }
+}
+Events.on("rp:paints", (payload) => {
+    try {
+        paintTable = (parsed(payload) || {}).items || {};
+    } catch (e) {
+        console.log(`[ROLEPLAY] bad paint table: ${e}`);
+        return;
+    }
+    whenReady(applyPaintTable);
+});
+Events.on("rp:paintData", (payload) => {
+    try {
+        const { hash, png } = parsed(payload);
+        paintCache[hash] = png;
+        askedPaint.delete(hash);
+    } catch (e) {
+        console.log(`[ROLEPLAY] bad paint data: ${e}`);
+        return;
+    }
+    whenReady(applyPaintTable);
+});
+
 // Page events (callEvent) arrive parsed; accept JSON text too.
 const parsed = (payload) => (typeof payload === "string" ? JSON.parse(payload) : payload);
 
@@ -111,6 +230,7 @@ function frame({ zoom = 0, orbit = 0, species = "navi" }) {
 }
 
 function closeCreator() {
+    endColorPreview();
     Camera.portrait(false);
     if (view >= 0) {
         Web.destroyView(view);
@@ -153,6 +273,7 @@ function openCreator(data) {
             firstJoin: !!opening.firstJoin,
             species: saved.species || (Human.isPlaying() ? "human" : "navi"),
             identity: saved.identity || null,
+            colors: (saved.navi && saved.navi.colors) || {},
             navi: {
                 // A saved human keeps an empty Na'vi part ({}): the look worn then, not an empty one.
                 male: savedNavi ? savedNavi.male : look.male,
@@ -184,6 +305,18 @@ function openCreator(data) {
     }));
     Web.on(view, "human", (payload) => safely("human preview", payload, (look) => {
         if (look.bottom) playHuman(humanParts(look));
+    }));
+
+    // Custom colours: the game's colours of an item, for the page's pickers; previews of new ones.
+    Web.on(view, "colorsOf", (payload) => safely("colour query", payload, ({ slot, item }) => {
+        Web.emit(view, "rp:itemColors", { slot, item, info: Character.getItemColors(String(item)) });
+    }));
+    Web.on(view, "colors", (payload) => safely("colour preview", payload, ({ item, colors }) => {
+        item = String(item);
+        previewed.add(item);
+        // Written at once, then at most every 50 ms while a picker is dragged (the latest colours last).
+        pendingColors[item] = colors || (item in colorTable ? colorTable[item] : null);
+        if (!previewTimers[item]) flushColors(item);
     }));
 
     Web.on(view, "camera", (payload) => {
@@ -254,6 +387,128 @@ Events.on("rp:saved", (result) => {
 Events.on("chatSend", (text) => {
     if (typeof text === "string" && text.trim() === "/character") {
         Events.emitServer("rp:edit", {});
+        return false;
+    }
+});
+
+// --- The paint page ("/paint"): draw your own warpaint on a 3D model of your character ---
+// The page gets the game's meshes as this game reads them (Native.call "paint.model"), the paint colours
+// worn, and the masks saved; it previews on the paint items worn here, and saves to the server (rp:paint).
+const PAINT_URL = "fw://resources/roleplay/client/paint.html";
+let paintView = -1;
+const paintPreviewed = new Set(); // items whose masks the page changed here
+function paintItems() {
+    const chosen = (Character.getLook() || {}).chosen || {};
+    return { head: chosen["22"], body: chosen["23"] };
+}
+function endPaintPreview() {
+    for (const item of paintPreviewed) {
+        setPaint(item, "head", null);
+        setPaint(item, "body", null);
+        delete appliedPaint[item];
+    }
+    paintPreviewed.clear();
+    applyPaintTable();
+}
+function closePaint() {
+    if (hasNative()) Native.call("paint.freeze", "0");
+    endPaintPreview();
+    endColorPreview();
+    Camera.portrait(false);
+    if (paintView >= 0) {
+        Web.destroyView(paintView);
+        paintView = -1;
+    }
+}
+function openPaint(saved) {
+    if (!hasNative()) {
+        console.log("[ROLEPLAY] painting needs a newer client (restart the game)");
+        return;
+    }
+    if (paintView >= 0) {
+        Web.focusView(paintView);
+        return;
+    }
+    paintView = Web.createView(PAINT_URL, { focus: true, visible: true });
+    const view = paintView;
+    Web.on(view, "ready", () => {
+        const look = Character.getLook() || {};
+        const chosen = look.chosen || {};
+        const first = (item, k) => {
+            const info = item ? Character.getItemColors(item) : null;
+            return info && info.colors ? info.colors[k] : null;
+        };
+        Web.emit(view, "rp:paintSetup", {
+            colors: { skin: first(chosen["21"], 0), paint: (saved && saved.colors && saved.colors[0]) || first(chosen["24"], 0) },
+            saved: saved || {},
+        });
+        const sex = look.male === false ? ["female", "f"] : ["male", "m"];
+        const root = "blue/baked/characterart/player";
+        for (const [part, path] of [["body", `${root}/body/${sex[0]}/p_body_01_${sex[1]}/p_body_01_${sex[1]}.mmb`],
+                                    ["head", `${root}/head/${sex[0]}/p_head_01_${sex[1]}/p_head_01_${sex[1]}.mmb`]]) {
+            Web.emit(view, "rp:paintModel", { part, mmb: Native.call("paint.model", path) });
+        }
+    });
+    // The page skins the meshes with our character's drawn bones and projects the brush with the game's
+    // camera (game/paint_pose.h): bone names once, then the pose every frame it asks.
+    Web.on(view, "bones", (payload) => safely("paint bones", payload, (names) => {
+        Web.emit(view, "rp:paintBones", { indices: JSON.parse(Native.call("paint.bones", JSON.stringify(names)) || "[]") });
+    }));
+    Web.on(view, "freeze", (on) => Native.call("paint.freeze", on === true || on === "true" ? "1" : "0"));
+    Web.on(view, "pose", (payload) => safely("paint pose", payload, (indices) => {
+        Web.emit(view, "rp:paintPose", { pose: Native.call("paint.pose", JSON.stringify(indices)) });
+    }));
+    // The page's camera: {distance, look (height aimed at, m), orbit (radians)}; the character right of the panel.
+    Web.on(view, "camera", (payload) => safely("paint camera", payload, (c) => {
+        const distance = Math.max(0.25, Math.min(6, Number(c.distance) || 4));
+        const look = Math.max(0.1, Math.min(3.2, Number(c.look) || 1.45));
+        Camera.portrait(true, { distance, height: look + 0.06 * distance, look, side: 0.08 * distance, orbit: Number(c.orbit) || 0 });
+    }));
+    // The paint's colour: four [r, g, b] on the worn slot 24 item, here only until saved.
+    Web.on(view, "paintColor", (payload) => safely("paint colour", payload, ({ colors }) => {
+        const item = ((Character.getLook() || {}).chosen || {})["24"];
+        if (!item || !Array.isArray(colors)) return;
+        previewed.add(item);
+        pendingColors[item] = colors;
+        if (!previewTimers[item]) flushColors(item);
+    }));
+    const safely = (what, payload, fn) => {
+        try {
+            fn(parsed(payload));
+        } catch (e) {
+            console.log(`[ROLEPLAY] bad ${what}: ${e}`);
+        }
+    };
+    Web.on(view, "preview", (payload) => safely("paint preview", payload, (masks) => {
+        const items = paintItems();
+        for (const part of ["head", "body"]) {
+            if (!(part in masks) || !items[part]) continue;
+            paintPreviewed.add(items[part]);
+            setPaint(items[part], part, masks[part], true);
+        }
+    }));
+    Web.on(view, "previewOff", () => endPaintPreview());
+    Web.on(view, "save", (payload) => safely("paint save", payload, (masks) => {
+        Events.emitServer("rp:paint", { head: masks.head || null, body: masks.body || null, colors: masks.colors || null });
+    }));
+    Web.on(view, "close", () => closePaint());
+}
+Events.on("rp:paintSaved", (payload) => {
+    const result = parsed(payload) || {};
+    if (paintView >= 0) Web.emit(paintView, "rp:paintSaved", result);
+});
+Events.on("rp:paintMine", (payload) => {
+    let saved = {};
+    try {
+        saved = parsed(payload) || {};
+    } catch (e) {
+        console.log(`[ROLEPLAY] bad saved paint: ${e}`);
+    }
+    whenReady(() => openPaint(saved));
+});
+Events.on("chatSend", (text) => {
+    if (typeof text === "string" && text.trim() === "/paint") {
+        Events.emitServer("rp:paintMine", {});
         return false;
     }
 });

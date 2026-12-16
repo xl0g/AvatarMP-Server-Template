@@ -8,8 +8,11 @@ saving, roleplay rules) lives in JavaScript resources like these ones, in the sa
 
 | Resource | What it does |
 |---|---|
-| `resources/roleplay` | Character creation on first join (an HTML creator), one character per account saved in SQLite, looks worn on every join, `/character` to edit it, the game's HUD and popups hidden |
-| `resources/freeroam` | The smallest resource possible: a starting point |
+| `resources/roleplay` | Character creation on first join (an HTML creator), one character per account saved in SQLite, looks worn on every join, `/character` to edit it, custom eye, hair and skin colours, warpaint painted on a 3D model of the character or on the character itself, the game's HUD and popups hidden |
+| `resources/inventory` | The server owns item counts (SQLite) and the game mirrors them: harvests checked at a human rate, other gains lenient or refused (`inventory.json` "mode"), F2 or `/inv` shows the page |
+| `resources/enemies` | `/enemies [n]`: a squad of RDA soldiers around the player, shared by everyone nearby; `/spawn <name> [n]` for creatures and machines; `/clearenemies` |
+| `resources/models` | Props of your own (`props/`) and game file replacements (`mods/`), sent to every player as asset paks |
+| `resources/freeroam` | The smallest resource possible: a starting point; `/tpm` teleports to the map marker |
 
 ## Use
 
@@ -38,6 +41,9 @@ resources/<name>/
 | `player.accountId` | the account the player proved when they connected: the key for anything you save |
 | `player.setNametagText(text)` | the name shown over the player (empty: the game's own) |
 | `Chat.sendToPlayer(player, text)` / `Chat.sendToAll(text)` | |
+| `Events.on("resourceStart", name => …)` | a resource started |
+| `World.spawnNpc(config, [x, y, z], heading)` / `World.removeNpc(npc)` | an NPC of the game by its config name, shared by everyone nearby (the nearest player's game runs its AI) |
+| `Events.on("npcDied", npc => …)` | an NPC spawned by a script died |
 
 ## Client API (what `roleplay/client/main.js` uses)
 
@@ -46,6 +52,7 @@ resources/<name>/
 | `Character.isReady()` | in the world, and web views can be made |
 | `Character.getCatalog()` | the Na'vi's customization groups: `[{slot, name, outfit, items: [{id, label}]}]` |
 | `Character.getLook()` / `Character.setLook(look, share = true)` | `{male, face[18], chosen: {slot: item id}}`; `share = false` previews it on this client only |
+| `Character.getItemColors(item)` / `Character.setItemColors(item, colors)` | an item's colour slots, and custom colours on it (`null`: the game's own) |
 | `Human.getParts()` | the human body and clothing parts: `{skin, top, bottom, mask, hair}` |
 | `Human.play(parts)` / `Human.stop()` / `Human.isPlaying()` | play as a human wearing these parts, or back to the Na'vi |
 | `Camera.portrait(on, {distance, height, side, look, orbit})` | a camera facing the player, for creators and menus: `look` the height it aims at, `orbit` radians around them; call again to move it |
@@ -54,6 +61,9 @@ resources/<name>/
 | `Web.on(id, event, handler)` / `Web.emit(id, event, data)` | page → script: `callEvent(event, json)` in the page; script → page: a `CustomEvent` with `detail = data` |
 | `Events.emitServer(name, data)` / `Events.on(name, handler)` | to and from the server |
 | `Events.on("chatSend", text => false)` | a typed chat line; returning `false` keeps it from being sent |
+| `Inventory.call("events" \| "stock" \| "sync", args)` | the character's item changes since the last call, its counts, or the counts the game must hold |
+| `Inventory.captureHarvest(on)` / `Inventory.takeHarvests()` | harvests kept for the server to check |
+| `Native.call("paint.set" \| "paint.model" \| "paint.bones" \| "paint.pose" \| "paint.freeze", json)` | warpaint: a painted mask on a worn item, the meshes and pose for the painting page |
 | `Key.bind(key, handler)`, `setTimeout`, `setInterval` | |
 
 ## License
